@@ -8,6 +8,7 @@ Event types: start · step · approval_required · final · error
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -109,6 +110,59 @@ async def _record(execution_id: uuid.UUID, event_type: str, node: str | None,
 
 
 # ── Core driver ──────────────────────────────────────────────────────────────
+
+
+# Runs keep going in their own task so a client that disconnects mid-stream (reload,
+# closed tab, slow cold start) does not cancel them: the answer is still saved and shows
+# up in the conversation. References are kept here until each task ends.
+_background: set[asyncio.Task] = set()
+_DONE = object()
+
+
+def _log_failure(task: asyncio.Task) -> None:
+    _background.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("Background agent run failed", exc_info=task.exception())
+
+
+async def _detached(events: AsyncIterator[Event]) -> AsyncIterator[Event]:
+    """Yield ``events`` while they are produced by an independent task."""
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def pump() -> None:
+        try:
+            async for event in events:
+                queue.put_nowait(event)
+        finally:
+            queue.put_nowait(_DONE)
+
+    task = asyncio.create_task(pump())
+    _background.add(task)
+    task.add_done_callback(_log_failure)
+    while (event := await queue.get()) is not _DONE:
+        yield event
+    await task
+
+
+async def wait_for_background_runs() -> None:
+    """Let in-flight runs finish (tests, graceful shutdown)."""
+    while _background:
+        await asyncio.gather(*list(_background), return_exceptions=True)
+
+
+async def mark_interrupted_runs() -> int:
+    """Runs left mid-flight by a restart can never finish: record that. Runs paused
+    for approval are kept; they resume from their checkpoint."""
+    async with async_session_factory() as session:
+        stale = (await session.execute(
+            select(Execution).where(Execution.status.in_(("started", "executing")))
+        )).scalars().all()
+        for execution in stale:
+            execution.status = "failed"
+            execution.error_message = "Interrupted by a server restart"
+            execution.completed_at = datetime.now(UTC)
+        await session.commit()
+    return len(stale)
 
 
 async def _drive(graph_input: Any, execution_id: uuid.UUID, user: User) -> AsyncIterator[Event]:
@@ -236,7 +290,7 @@ async def start_run(user: User, message: str,
 
     graph_input = {"messages": [*history, HumanMessage(content=message)], "user_query": message,
                    "tool_rounds": 0, "tool_results": [], "sources": [], "context": ""}
-    async for event in _drive(graph_input, execution_id, user):
+    async for event in _detached(_drive(graph_input, execution_id, user)):
         yield event
 
 
@@ -249,8 +303,8 @@ async def resume_run(user: User, execution_id: uuid.UUID,
         execution.status = "executing"
         await session.commit()
     await _record(execution_id, "approval_decided", "guard", {"approval_id": str(approval_id)})
-    async for event in _drive(Command(resume={"approval_id": str(approval_id)}), execution_id,
-                              owner):
+    resume = Command(resume={"approval_id": str(approval_id)})
+    async for event in _detached(_drive(resume, execution_id, owner)):
         yield event
 
 

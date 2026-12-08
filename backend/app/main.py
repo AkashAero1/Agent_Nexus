@@ -53,6 +53,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         Path(folder).mkdir(parents=True, exist_ok=True)
     await init_db()
 
+    from backend.app.agents.runner import mark_interrupted_runs, wait_for_background_runs
+
+    if interrupted := await mark_interrupted_runs():
+        logger.info("Marked %d run(s) interrupted by the last restart", interrupted)
+
     manager = get_mcp_manager()
     await manager.refresh()
     async with async_session_factory() as session:
@@ -86,6 +91,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
         if reset_task:
             reset_task.cancel()
+        try:  # give in-flight runs a moment to save their answers
+            await asyncio.wait_for(wait_for_background_runs(), timeout=20)
+        except TimeoutError:
+            logger.warning("Shutting down with agent runs still in progress")
 
     await async_engine.dispose()
 

@@ -188,3 +188,64 @@ def test_llm_failures_are_explained_without_provider_internals():
     assert "overloaded" in llm_failure_message(RuntimeError("503 UNAVAILABLE"))
     assert "network" in llm_failure_message(type("ReadError", (Exception,), {})())
     assert llm_failure_message(ValueError("odd")).startswith("Sorry")
+
+
+async def test_run_finishes_and_saves_answer_after_client_disconnects(client, llm, monkeypatch):
+    """A visitor who reloads or leaves mid-run still gets the answer in the conversation."""
+    import asyncio
+    import uuid
+
+    from backend.app.agents import runner
+    from backend.app.database.connection import async_session_factory
+    from backend.app.database.models import Execution, Message
+
+    user, _ = await make_user()
+    gate = asyncio.Event()
+    original = type(llm)._agenerate
+
+    calls = []
+
+    async def slow_agenerate(self, *args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:  # the supervisor answers; the agent waits for the disconnect
+            await gate.wait()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(llm), "_agenerate", slow_agenerate)
+    llm.script = [AIMessage(content="Saved even though you left.")]
+
+    events = runner.start_run(user, "hello")
+    start = await events.__anext__()
+    step = await events.__anext__()  # supervisor done; the agent step is now waiting
+    assert start["type"] == "start" and step["type"] == "step"
+    await events.aclose()  # the browser disconnects mid-run
+
+    gate.set()
+    await runner.wait_for_background_runs()
+
+    async with async_session_factory() as session:
+        execution = await session.get(Execution, uuid.UUID(start["execution_id"]))
+        assert execution.status == "completed"
+        answers = (await session.execute(
+            Message.__table__.select().where(
+                Message.conversation_id == uuid.UUID(start["conversation_id"]),
+                Message.role == "assistant"))).all()
+    assert [a.content for a in answers] == ["Saved even though you left."]
+
+
+async def test_runs_cut_off_by_a_restart_are_marked(platform):
+    from backend.app.agents.runner import mark_interrupted_runs
+    from backend.app.database.connection import async_session_factory
+    from backend.app.database.models import Execution
+
+    user, _ = await make_user()
+    async with async_session_factory() as session:
+        stuck = Execution(user_id=user.id, input_query="hi", status="executing")
+        paused = Execution(user_id=user.id, input_query="report", status="waiting_approval")
+        session.add_all([stuck, paused])
+        await session.commit()
+
+    assert await mark_interrupted_runs() >= 1
+    async with async_session_factory() as session:
+        assert (await session.get(Execution, stuck.id)).status == "failed"
+        assert (await session.get(Execution, paused.id)).status == "waiting_approval"
