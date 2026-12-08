@@ -34,7 +34,7 @@ RUN pip install --upgrade pip \
 
 COPY pyproject.toml README.md ./
 COPY backend/__init__.py backend/__init__.py
-RUN pip install .
+RUN pip install ".[local]"
 
 # Bake the embedding and re-ranking models in: no downloads (and no HF calls) at runtime.
 RUN HF_HUB_OFFLINE=0 python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; \

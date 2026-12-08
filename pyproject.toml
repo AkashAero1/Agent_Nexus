@@ -31,8 +31,7 @@ dependencies = [
     # MCP
     "fastmcp>=2.3.0",
 
-    # RAG
-    "sentence-transformers>=3.0.0",
+    # RAG (local embedding/reranking models are the optional "local" extra)
     "rank-bm25>=0.2.2",
     "numpy>=1.26",
 
@@ -51,6 +50,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Local embedding + cross-encoder reranking models (pulls in PyTorch, ~1 GB).
+# Without it, set EMBEDDING_PROVIDER=gemini and RERANKER_ENABLED=false.
+local = [
+    "sentence-transformers>=3.0.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",

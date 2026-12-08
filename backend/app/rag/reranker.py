@@ -25,10 +25,10 @@ class Reranker:
     def _load_model(self):
         """Lazy-load the cross-encoder model."""
         if self._model is None:
-            from sentence_transformers import CrossEncoder
+            from backend.app.rag.embeddings import import_sentence_transformers
 
             logger.info("Loading reranker model: %s", self._model_name)
-            self._model = CrossEncoder(self._model_name)
+            self._model = import_sentence_transformers().CrossEncoder(self._model_name)
             logger.info("Reranker model loaded")
         return self._model
 

@@ -71,3 +71,18 @@ def test_citation_validation_flags_invented_sources():
     check = CitationManager().validate_citations("Per [Source 1] and [Source 7].", sources)
     assert check["valid_citations"] == ["[Source 1]"]
     assert check["invalid_citations"] == ["[Source 7]"]
+
+
+def test_missing_local_models_give_a_clear_error(monkeypatch):
+    import sys
+
+    import pytest
+
+    from backend.app.rag.embeddings import EmbeddingService
+    from backend.app.rag.reranker import Reranker
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", None)  # simulate lite install
+    with pytest.raises(RuntimeError, match="EMBEDDING_PROVIDER=gemini"):
+        EmbeddingService()._load_model()
+    with pytest.raises(RuntimeError, match=r"\.\[local\]"):
+        Reranker()._load_model()

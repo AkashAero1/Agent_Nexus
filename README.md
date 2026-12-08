@@ -69,7 +69,7 @@ cp .env.example .env          # set GOOGLE_API_KEY and JWT_SECRET
 # 2. Backend dependencies (uv or pip)
 python -m venv nexusenv
 nexusenv/Scripts/activate     # source nexusenv/bin/activate on macOS/Linux
-pip install -e ".[dev]"
+pip install -e ".[dev,local]"   # drop ",local" to skip PyTorch; see below
 
 # 3. Demo data: users, the Nexora database, and indexed sample documents
 python -m scripts.seed        # --reset to rebuild from scratch
@@ -79,7 +79,7 @@ uvicorn backend.app.main:app --port 8000          # API + docs at http://localho
 pnpm --dir frontend install && pnpm --dir frontend dev   # UI at http://localhost:5173
 ```
 
-Local mode uses SQLite and in-process MCP, so no database server is needed. `EMBEDDING_PROVIDER=gemini` avoids downloading the local embedding model. With `local` (the default), all-MiniLM-L6-v2 runs on CPU.
+Local mode uses SQLite and in-process MCP, so no database server is needed. The `local` extra installs PyTorch and sentence-transformers for on-device embeddings (all-MiniLM-L6-v2) and reranking. To skip that download, install without `,local` and set `EMBEDDING_PROVIDER=gemini` and `RERANKER_ENABLED=false` in `.env`.
 
 ### Demo mode: no sign-up needed
 
@@ -113,7 +113,11 @@ The stack runs Postgres with pgvector, the four MCP servers as separate services
 
 ## Deploy a public demo
 
-`Dockerfile.space` builds everything into **one container**: API, in-process MCP servers, the built UI and SQLite, on one port. It's sized for a free Hugging Face Space and comes with public-demo protections:
+The whole app runs as **one container**: API, in-process MCP servers, the built UI and SQLite, on one port. Two images:
+- `Dockerfile.render`: a lite build without local AI models (~200 MB RAM). It fits **Render's free plan**, and `render.yaml` sets it up in one click.
+- `Dockerfile.space`: the full build with local embeddings and reranking, for Hugging Face Spaces (PRO) or any host with 2 GB+.
+
+Both come with public-demo protections:
 - per-visitor and daily usage limits, so visitors can't drain your Gemini quota
 - a daily reset of visitors' activity
 - sign-up turned off

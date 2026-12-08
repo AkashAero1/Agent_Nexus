@@ -13,7 +13,7 @@ RUN pip install --upgrade pip \
 
 COPY pyproject.toml README.md ./
 COPY backend/__init__.py backend/__init__.py
-RUN pip install .
+RUN pip install ".[local]"
 
 # Bake the embedding and re-ranking models into the image (no download at runtime).
 RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncoder; \

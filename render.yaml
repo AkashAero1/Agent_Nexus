@@ -1,0 +1,15 @@
+# Render Blueprint: one free web service running the whole app (API + UI + MCP servers).
+# Render dashboard → New → Blueprint → pick this repo. You'll be asked for GOOGLE_API_KEY.
+# Settings (limits, demo mode, models) are defaults in Dockerfile.render; override them
+# under the service's Environment tab.
+services:
+  - type: web
+    name: agent-nexus
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.render
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false # secret: entered in the dashboard, never stored in the repo

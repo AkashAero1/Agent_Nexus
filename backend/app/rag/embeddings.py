@@ -21,6 +21,19 @@ settings = get_settings()
 
 DIMENSION = 384
 
+LOCAL_MODELS_MISSING = (
+    "Local models need the optional dependencies: pip install '.[local]'. "
+    "Or use EMBEDDING_PROVIDER=gemini and RERANKER_ENABLED=false."
+)
+
+
+def import_sentence_transformers():
+    try:
+        import sentence_transformers
+    except ImportError as exc:
+        raise RuntimeError(LOCAL_MODELS_MISSING) from exc
+    return sentence_transformers
+
 
 class EmbeddingService:
     """Local embeddings with sentence-transformers (default: all-MiniLM-L6-v2)."""
@@ -31,10 +44,10 @@ class EmbeddingService:
 
     def _load_model(self):
         if self._model is None:
-            from sentence_transformers import SentenceTransformer
+            st = import_sentence_transformers()
 
             logger.info("Loading embedding model: %s", self._model_name)
-            self._model = SentenceTransformer(self._model_name)
+            self._model = st.SentenceTransformer(self._model_name)
         return self._model
 
     def embed_texts(self, texts: list[str], batch_size: int = 32) -> list[list[float]]:
