@@ -1,0 +1,51 @@
+{
+  // Run and Debug panel (Ctrl+Shift+D) → pick "Full stack (API + UI)" → F5
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "API (FastAPI :8000)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["backend.app.main:app", "--port", "8000"],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/nexusenv/Scripts/python.exe",
+      "envFile": "${workspaceFolder}/.env",
+      "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "UI (Vite :5173)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "pnpm dev",
+      "cwd": "${workspaceFolder}/frontend"
+    },
+    {
+      "name": "Seed demo data",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "scripts.seed",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/nexusenv/Scripts/python.exe",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Tests (pytest)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["backend/tests", "-q"],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/nexusenv/Scripts/python.exe",
+      "console": "integratedTerminal"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Full stack (API + UI)",
+      "configurations": ["API (FastAPI :8000)", "UI (Vite :5173)"],
+      "stopAll": true
+    }
+  ]
+}

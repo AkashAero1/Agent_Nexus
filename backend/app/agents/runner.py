@@ -1,0 +1,262 @@
+"""Run and resume agent workflows, persisting a full execution trace.
+
+Both entry points are async generators of progress events, consumed either by
+the SSE endpoint (live streaming) or collected for a plain JSON response.
+
+Event types: start · step · approval_required · final · error
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langgraph.types import Command
+from sqlalchemy import select
+
+from backend.app.agents.graph import get_graph
+from backend.app.agents.llm import message_text
+from backend.app.config import get_settings
+from backend.app.database.connection import async_session_factory
+from backend.app.database.models import (
+    Conversation,
+    Execution,
+    ExecutionEvent,
+    Message,
+    User,
+)
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+Event = dict[str, Any]
+
+
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+
+def _config(execution_id: uuid.UUID, user: User) -> dict[str, Any]:
+    return {
+        "configurable": {
+            "thread_id": str(execution_id),
+            "execution_id": str(execution_id),
+            "user_id": str(user.id),
+            "username": user.username,
+            "role": user.role,
+        },
+        "recursion_limit": 50,
+    }
+
+
+def summarize(node: str, update: dict[str, Any]) -> dict[str, Any]:
+    """A compact, UI-friendly description of what a node just did."""
+    update = update or {}
+    if node == "supervisor":
+        return {"intent": update.get("intent"), "plan": update.get("plan", [])}
+    if node == "retrieval":
+        sources = update.get("sources", [])
+        return {"passages": len(sources),
+                "files": sorted({s.get("filename") for s in sources if s.get("filename")})}
+    if node == "agent":
+        msg = (update.get("messages") or [None])[-1]
+        calls = getattr(msg, "tool_calls", None) or []
+        if calls:
+            return {"action": "call_tools",
+                    "tools": [{"name": c["name"], "args": c["args"]} for c in calls]}
+        return {"action": "answer"}
+    if node == "guard":
+        return {"verdicts": [{"tool": v["name"], "status": v["status"], "risk": v["risk"],
+                              "note": v.get("note")} for v in update.get("pending_calls", [])]}
+    if node == "tools":
+        return {"results": [{"tool": r["tool_name"], "status": r["status"],
+                             "duration_ms": r.get("duration_ms")}
+                            for r in update.get("tool_results", [])]}
+    if node == "finalize":
+        return {"citations": len(update.get("citations", []))}
+    return {}
+
+
+async def _history(conversation_id: uuid.UUID) -> list[BaseMessage]:
+    async with async_session_factory() as session:
+        rows = (await session.execute(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at.desc())
+            .limit(settings.AGENT_HISTORY_MESSAGES)
+        )).scalars().all()
+    history: list[BaseMessage] = []
+    for m in reversed(rows):
+        if (m.metadata_ or {}).get("status") == "waiting_approval":
+            continue
+        if m.role == "user":
+            history.append(HumanMessage(content=m.content))
+        elif m.role == "assistant":
+            history.append(AIMessage(content=m.content))
+    return history
+
+
+async def _record(execution_id: uuid.UUID, event_type: str, node: str | None,
+                  data: dict[str, Any], duration_ms: float | None = None) -> None:
+    async with async_session_factory() as session:
+        session.add(ExecutionEvent(execution_id=execution_id, event_type=event_type,
+                                   node_name=node, data=data, duration_ms=duration_ms))
+        await session.commit()
+
+
+# ── Core driver ──────────────────────────────────────────────────────────────
+
+
+async def _drive(graph_input: Any, execution_id: uuid.UUID, user: User) -> AsyncIterator[Event]:
+    graph = get_graph()
+    config = _config(execution_id, user)
+    last = time.perf_counter()
+    interrupt_payload: dict[str, Any] | None = None
+    steps = 0
+
+    try:
+        async for chunk in graph.astream(graph_input, config, stream_mode="updates"):
+            now = time.perf_counter()
+            duration = round((now - last) * 1000, 1)
+            last = now
+            for node, update in chunk.items():
+                if node == "__interrupt__":
+                    interrupt_payload = update[0].value
+                    continue
+                steps += 1
+                summary = summarize(node, update)
+                await _record(execution_id, "node_completed", node, summary, duration)
+                if node == "supervisor":
+                    async with async_session_factory() as session:
+                        execution = await session.get(Execution, execution_id)
+                        execution.task_plan = {**(execution.task_plan or {}), **summary}
+                        execution.status = "executing"
+                        await session.commit()
+                yield {"type": "step", "node": node, "summary": summary, "duration_ms": duration}
+    except Exception as exc:
+        logger.exception("Agent run failed")
+        await _finish(execution_id, "failed", error=str(exc))
+        yield {"type": "error", "execution_id": str(execution_id), "message": str(exc)}
+        return
+
+    if interrupt_payload is not None:
+        yield await _pause(execution_id, interrupt_payload, steps)
+        return
+
+    state = (await graph.aget_state(config)).values
+    yield await _complete(execution_id, state, steps)
+
+
+async def _pause(execution_id: uuid.UUID, payload: dict[str, Any], steps: int) -> Event:
+    await _record(execution_id, "approval_requested", "guard", payload)
+    text = (f"⏸ Waiting for approval to run `{payload['tool_name']}` "
+            f"(risk: {payload['risk']}). Approve or reject it on the Approvals page.")
+    async with async_session_factory() as session:
+        execution = await session.get(Execution, execution_id)
+        execution.status = "waiting_approval"
+        execution.completed_steps += steps
+        msg = Message(conversation_id=execution.conversation_id, role="assistant", content=text,
+                      metadata_={"execution_id": str(execution_id), "status": "waiting_approval",
+                                 "approval": payload})
+        session.add(msg)
+        await session.commit()
+        return {"type": "approval_required", "execution_id": str(execution_id),
+                "conversation_id": str(execution.conversation_id),
+                "message_id": str(msg.id), "content": text, "approval": payload}
+
+
+async def _complete(execution_id: uuid.UUID, state: dict[str, Any], steps: int) -> Event:
+    answer = state.get("final_response") or message_text(state["messages"][-1].content)
+    citations = state.get("citations", [])
+    tool_results = state.get("tool_results", [])
+    tools_used = list(dict.fromkeys(r["tool_name"] for r in tool_results
+                                    if r["status"] == "success"))
+    async with async_session_factory() as session:
+        execution = await session.get(Execution, execution_id)
+        execution.status = "completed"
+        execution.result = answer
+        execution.completed_steps += steps
+        execution.total_steps = execution.completed_steps
+        execution.completed_at = datetime.now(UTC)
+        msg = Message(
+            conversation_id=execution.conversation_id, role="assistant", content=answer,
+            metadata_={"execution_id": str(execution_id), "status": "completed",
+                       "intent": state.get("intent"), "citations": citations,
+                       "tools_used": tools_used, "tool_results": _slim(tool_results)},
+        )
+        session.add(msg)
+        conversation = await session.get(Conversation, execution.conversation_id)
+        conversation.updated_at = datetime.now(UTC)
+        await session.commit()
+        return {"type": "final", "status": "completed", "execution_id": str(execution_id),
+                "conversation_id": str(execution.conversation_id), "message_id": str(msg.id),
+                "content": answer, "citations": citations, "tools_used": tools_used,
+                "intent": state.get("intent")}
+
+
+def _slim(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in r.items() if k != "result"} for r in results]
+
+
+async def _finish(execution_id: uuid.UUID, status: str, error: str | None = None) -> None:
+    async with async_session_factory() as session:
+        execution = await session.get(Execution, execution_id)
+        execution.status = status
+        execution.error_message = error
+        execution.completed_at = datetime.now(UTC)
+        await session.commit()
+
+
+# ── Public API ───────────────────────────────────────────────────────────────
+
+
+async def start_run(user: User, message: str,
+                    conversation_id: uuid.UUID | None = None) -> AsyncIterator[Event]:
+    """Start a new agent run for ``message`` in a (new or existing) conversation."""
+    async with async_session_factory() as session:
+        if conversation_id is None:
+            conversation = Conversation(user_id=user.id, title=message[:80])
+            session.add(conversation)
+            await session.flush()
+            conversation_id = conversation.id
+        history = await _history(conversation_id)
+        session.add(Message(conversation_id=conversation_id, role="user", content=message))
+        execution = Execution(user_id=user.id, conversation_id=conversation_id,
+                              input_query=message, status="started")
+        session.add(execution)
+        await session.commit()
+        execution_id = execution.id
+
+    yield {"type": "start", "execution_id": str(execution_id),
+           "conversation_id": str(conversation_id)}
+
+    graph_input = {"messages": [*history, HumanMessage(content=message)], "user_query": message,
+                   "tool_rounds": 0, "tool_results": [], "sources": [], "context": ""}
+    async for event in _drive(graph_input, execution_id, user):
+        yield event
+
+
+async def resume_run(user: User, execution_id: uuid.UUID,
+                     approval_id: uuid.UUID) -> AsyncIterator[Event]:
+    """Resume a paused run after a human decided on ``approval_id``."""
+    async with async_session_factory() as session:
+        execution = await session.get(Execution, execution_id)
+        owner = await session.get(User, execution.user_id)
+        execution.status = "executing"
+        await session.commit()
+    await _record(execution_id, "approval_decided", "guard", {"approval_id": str(approval_id)})
+    async for event in _drive(Command(resume={"approval_id": str(approval_id)}), execution_id,
+                              owner):
+        yield event
+
+
+async def collect(events: AsyncIterator[Event]) -> Event:
+    """Drain an event stream and return its last event (final / approval / error)."""
+    last: Event = {}
+    async for event in events:
+        last = event
+    return last

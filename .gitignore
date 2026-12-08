@@ -1,0 +1,69 @@
+# ── Python ────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+
+# ── Virtual environments ─────────────────────────────────────────────
+.venv/
+venv/
+env/
+
+# ── IDE ──────────────────────────────────────────────────────────────
+.vscode/*
+!.vscode/launch.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Environment / Secrets ────────────────────────────────────────────
+.env
+.env.local
+.env.production
+
+# ── Docker ───────────────────────────────────────────────────────────
+docker-compose.override.yml
+
+# ── Uploads & generated files ────────────────────────────────────────
+uploads/
+generated/
+generated_reports/
+data/
+
+# ── Node / Frontend ─────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/.cache/
+.parcel-cache/
+
+# ── Database ─────────────────────────────────────────────────────────
+*.db
+*.sqlite3
+
+# ── OS ───────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ── Testing / Coverage ──────────────────────────────────────────────
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ── Alembic ──────────────────────────────────────────────────────────
+# Keep alembic/versions/ tracked, but ignore auto-generated pycache
+alembic/__pycache__/
+
+# ── Models cache ─────────────────────────────────────────────────────
+models_cache/
+.cache/
+nexusenv/

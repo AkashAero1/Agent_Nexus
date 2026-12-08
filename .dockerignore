@@ -1,0 +1,14 @@
+.venv
+.git
+**/__pycache__
+**/node_modules
+frontend/dist
+uploads
+generated
+generated_reports
+data
+.env
+.pytest_cache
+.ruff_cache
+*.db
+nexusenv

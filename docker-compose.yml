@@ -1,0 +1,103 @@
+# Full stack: PostgreSQL + pgvector, FastAPI agent API, four MCP servers (streamable-HTTP),
+# and the React dashboard served by nginx.
+#
+#   docker compose up --build        → http://localhost:3000
+#   docker compose exec backend python -m scripts.seed   (demo users, data and documents)
+
+x-backend-env: &backend-env
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://nexus:nexus_secret@postgres:5432/agent_nexus
+    MCP_TRANSPORT: http
+    MCP_KNOWLEDGE_SERVER_URL: http://mcp-knowledge:8100/mcp
+    MCP_UTILITY_SERVER_URL: http://mcp-utility:8101/mcp
+    MCP_DOCUMENT_SERVER_URL: http://mcp-document:8102/mcp
+    MCP_DATA_SERVER_URL: http://mcp-data:8103/mcp
+    UPLOAD_DIR: /app/uploads
+    GENERATED_DIR: /app/generated
+    DEMO_DB_PATH: /app/data/demo_company.db
+    CORS_ORIGINS: '["http://localhost:3000"]'
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: agent_nexus
+      POSTGRES_USER: nexus
+      POSTGRES_PASSWORD: nexus_secret
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d agent_nexus"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── MCP servers: independent services the agent discovers over MCP ──
+  mcp-knowledge:
+    build: .
+    <<: *backend-env
+    command: python -m backend.app.mcp.servers.knowledge_server
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  mcp-utility:
+    build: .
+    <<: *backend-env
+    command: python -m backend.app.mcp.servers.utility_server
+
+  mcp-document:
+    build: .
+    <<: *backend-env
+    command: python -m backend.app.mcp.servers.document_server
+    volumes:
+      - generated:/app/generated
+
+  mcp-data:
+    build: .
+    <<: *backend-env
+    command: python -m backend.app.mcp.servers.data_server
+    volumes:
+      - data:/app/data
+
+  # ── Agent API ───────────────────────────────────────────────────────
+  backend:
+    build: .
+    <<: *backend-env
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/app/uploads
+      - generated:/app/generated
+      - data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mcp-knowledge:
+        condition: service_started
+      mcp-utility:
+        condition: service_started
+      mcp-document:
+        condition: service_started
+      mcp-data:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Dashboard ───────────────────────────────────────────────────────
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  uploads:
+  generated:
+  data:
