@@ -81,6 +81,20 @@ pnpm --dir frontend install && pnpm --dir frontend dev   # UI at http://localhos
 
 Local mode uses SQLite and in-process MCP, so no database server is needed. The `local` extra installs PyTorch and sentence-transformers for on-device embeddings (all-MiniLM-L6-v2) and reranking. To skip that download, install without `,local` and set `EMBEDDING_PROVIDER=gemini` and `RERANKER_ENABLED=false` in `.env`.
 
+### Optional: fine-tuned retrieval models
+
+By default Agent Nexus uses the stock models. To use versions fine-tuned on company-policy documents (trained and measured in the separate `retrieval-finetune` project), set in `.env`:
+
+```
+EMBEDDING_PROVIDER=local
+RERANKER_ENABLED=true
+RETRIEVAL_FINETUNED=true
+FINETUNED_EMBEDDING_MODEL=<path to the fine-tuned bi-encoder>
+FINETUNED_RERANKER_MODEL=<path to the fine-tuned reranker>
+```
+
+Then run `python -m scripts.reindex` once. Stored vectors come from the old model and must be rebuilt, or vector search returns noise. Do the same after switching back.
+
 ### Demo mode: no sign-up needed
 
 With `DEMO_MODE=true` (the default in `.env.example`):

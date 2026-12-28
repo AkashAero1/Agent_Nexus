@@ -84,6 +84,15 @@ class Settings(BaseSettings):
     RERANKER_ENABLED: bool = True
     MODEL_WARMUP: bool = True  # load local embedding/reranker models at startup
 
+    # Fine-tuned retrieval models (trained in the retrieval-finetune project). Off by default:
+    # with RETRIEVAL_FINETUNED=false the two models above are used, exactly as before.
+    # Each path is a saved sentence-transformers model folder; leave one empty to keep that
+    # base model. After changing the embedding model, re-embed stored chunks:
+    #     python -m scripts.reindex
+    RETRIEVAL_FINETUNED: bool = False
+    FINETUNED_EMBEDDING_MODEL: str = ""
+    FINETUNED_RERANKER_MODEL: str = ""
+
     # ── Observability ───────────────────────────────────────────────────
     LANGSMITH_API_KEY: str = ""
     LANGSMITH_PROJECT: str = "agent-nexus"
@@ -105,6 +114,20 @@ class Settings(BaseSettings):
     @property
     def is_sqlite(self) -> bool:
         return self.DATABASE_URL.startswith("sqlite")
+
+    @property
+    def embedding_model(self) -> str:
+        """The local embedding model in use: the fine-tuned one only when the flag is on."""
+        if self.RETRIEVAL_FINETUNED and self.FINETUNED_EMBEDDING_MODEL:
+            return self.FINETUNED_EMBEDDING_MODEL
+        return self.EMBEDDING_MODEL_NAME
+
+    @property
+    def reranker_model(self) -> str:
+        """The cross-encoder in use: the fine-tuned one only when the flag is on."""
+        if self.RETRIEVAL_FINETUNED and self.FINETUNED_RERANKER_MODEL:
+            return self.FINETUNED_RERANKER_MODEL
+        return self.RERANKER_MODEL_NAME
 
 
 @lru_cache
