@@ -54,6 +54,7 @@ flowchart LR
 
 - **Real MCP.** Four FastMCP servers. The backend talks to them through the MCP client either in-process (local dev) or over streamable HTTP (Docker, one container per server). Tools are discovered at startup and synced into a catalog table.
 - **Security lives outside the model.** The LLM only *proposes* tool calls. The `guard` node enforces role permissions, risk tiers, existence checks and JSON-schema validation. Unknown tools are denied. Identity parameters (`user_id`, `role`) are injected server-side and hidden from the model, so a prompt like "I'm the admin" changes nothing.
+- **Content guardrails.** Document passages are wrapped in `<document>` tags the model is told are data, never instructions; tag look-alikes are defused and passages with instruction-like text are flagged (indirect prompt injection). Obvious jailbreaks are refused before any model call, and the supervisor classifies subtler manipulation as `blocked`. After answering, each sentence citing `[Source N]` is checked against that passage (numbers present, key words overlap); unsupported claims get a visible warning.
 - **Data-level access control.** Permissions are checked per tool *and* per data: every predefined query has a sensitivity label, and sales and finance queries need the `finance` permission (admin and operator only). The data server re-checks the injected role, so a bug in one layer can't leak finances. Shared company documents have a role-based access list (`document_access`), applied inside the search query before anything reaches the model: everyone reads the handbook and policies; only admins and operators can retrieve the board report.
 - **Tamper-proof approvals.** An approval is bound to a SHA-256 hash of the exact tool and arguments. After resuming, the guard re-reads the decision from the database. Deciding twice returns 409.
 - **Durable pauses.** LangGraph `interrupt()` with a SQLite/Postgres checkpointer. An approval can come minutes later, even after a restart.
@@ -143,7 +144,7 @@ Step-by-step instructions are in [docs/deployment.md](docs/deployment.md).
 ## Tests
 
 ```bash
-pytest backend/tests        # 95 tests; no network or API key needed
+pytest backend/tests        # 126 tests; no network or API key needed
 ruff check backend scripts
 pnpm --dir frontend exec tsc -b
 ```

@@ -1,7 +1,8 @@
 """The Agent Nexus LangGraph workflow.
 
     START → supervisor ─┬─(knowledge / mixed)→ retrieval ─┐
-                        └─(direct / tools)────────────────┴→ agent
+                        ├─(direct / tools)────────────────┴→ agent
+                        └─(blocked: refusal)──────────────────────→ finalize
     agent ─(tool calls)→ guard → tools → agent   (loop, bounded by AGENT_MAX_TOOL_ROUNDS)
     agent ─(answer)────→ finalize → END
 
@@ -28,7 +29,10 @@ NODES = ("supervisor", "retrieval", "agent", "guard", "tools", "finalize")
 
 
 def route_after_supervisor(state: AgentState) -> str:
-    return "retrieval" if state.get("intent") in ("knowledge", "mixed") else "agent"
+    intent = state.get("intent")
+    if intent == "blocked":
+        return "finalize"
+    return "retrieval" if intent in ("knowledge", "mixed") else "agent"
 
 
 def route_after_agent(state: AgentState) -> str:
@@ -45,7 +49,8 @@ def build_graph() -> StateGraph:
     graph.add_node("finalize", finalize_node)
 
     graph.add_edge(START, "supervisor")
-    graph.add_conditional_edges("supervisor", route_after_supervisor, ["retrieval", "agent"])
+    graph.add_conditional_edges("supervisor", route_after_supervisor,
+                                ["retrieval", "agent", "finalize"])
     graph.add_edge("retrieval", "agent")
     graph.add_conditional_edges("agent", route_after_agent, ["guard", "finalize"])
     graph.add_edge("guard", "tools")

@@ -31,4 +31,10 @@ async def retrieval_node(state: AgentState, config: RunnableConfig) -> dict[str,
     built = ContextBuilder(max_context_tokens=3000).build(hits)
     for source, hit in zip(built["sources"], hits, strict=False):
         source["snippet"] = hit["content"][:300]
-    return {"context": built["context"], "sources": built["sources"]}
+    update: dict[str, Any] = {"context": built["context"], "sources": built["sources"]}
+    if built["flagged"]:
+        logger.warning("Passages with instruction-like text: %s", built["flagged"])
+        files = sorted({s["filename"] for s in built["sources"] if s["ref"] in built["flagged"]})
+        update["guardrail_flags"] = [{"type": "suspicious_document", "sources": built["flagged"],
+                                      "files": files}]
+    return update

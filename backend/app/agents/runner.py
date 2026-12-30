@@ -58,11 +58,17 @@ def summarize(node: str, update: dict[str, Any]) -> dict[str, Any]:
     """A compact, UI-friendly description of what a node just did."""
     update = update or {}
     if node == "supervisor":
-        return {"intent": update.get("intent"), "plan": update.get("plan", [])}
+        out = {"intent": update.get("intent"), "plan": update.get("plan", [])}
+        if update.get("intent") == "blocked":
+            out["guardrail"] = "request blocked"
+        return out
     if node == "retrieval":
         sources = update.get("sources", [])
-        return {"passages": len(sources),
-                "files": sorted({s.get("filename") for s in sources if s.get("filename")})}
+        out = {"passages": len(sources),
+               "files": sorted({s.get("filename") for s in sources if s.get("filename")})}
+        if update.get("guardrail_flags"):
+            out["guardrail"] = "instruction-like text found in a document"
+        return out
     if node == "agent":
         msg = (update.get("messages") or [None])[-1]
         calls = getattr(msg, "tool_calls", None) or []
@@ -78,7 +84,10 @@ def summarize(node: str, update: dict[str, Any]) -> dict[str, Any]:
                              "duration_ms": r.get("duration_ms")}
                             for r in update.get("tool_results", [])]}
     if node == "finalize":
-        return {"citations": len(update.get("citations", []))}
+        out = {"citations": len(update.get("citations", []))}
+        if update.get("guardrail_flags"):
+            out["unsupported_claims"] = len(update["guardrail_flags"][0].get("claims", []))
+        return out
     return {}
 
 
@@ -258,7 +267,8 @@ async def _complete(execution_id: uuid.UUID, state: dict[str, Any], steps: int) 
             conversation_id=execution.conversation_id, role="assistant", content=answer,
             metadata_={"execution_id": str(execution_id), "status": "completed",
                        "intent": state.get("intent"), "citations": citations,
-                       "tools_used": tools_used, "tool_results": _slim(tool_results)},
+                       "tools_used": tools_used, "tool_results": _slim(tool_results),
+                       "guardrails": state.get("guardrail_flags", [])},
         )
         session.add(msg)
         conversation = await session.get(Conversation, execution.conversation_id)
@@ -309,7 +319,8 @@ async def start_run(user: User, message: str,
            "conversation_id": str(conversation_id)}
 
     graph_input = {"messages": [*history, HumanMessage(content=message)], "user_query": message,
-                   "tool_rounds": 0, "tool_results": [], "sources": [], "context": ""}
+                   "tool_rounds": 0, "tool_results": [], "sources": [], "context": "",
+                   "guardrail_flags": []}
     async for event in _detached(_drive(graph_input, execution_id, user)):
         yield event
 

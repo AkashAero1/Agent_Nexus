@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend.app.security.guardrails import wrap_passage
+
 
 class ContextBuilder:
     """Build a grounded context string for the LLM from retrieved chunks.
@@ -30,10 +32,12 @@ class ContextBuilder:
                 "sources": [],
                 "chunk_count": 0,
                 "total_tokens": 0,
+                "flagged": [],
             }
 
         context_parts: list[str] = []
         sources: list[dict[str, Any]] = []
+        flagged: list[str] = []  # refs of passages containing instruction-like text
         total_tokens = 0
 
         for i, chunk in enumerate(chunks):
@@ -57,24 +61,21 @@ class ContextBuilder:
             }
             sources.append(source_info)
 
-            # Build context block
-            header_parts = [source_ref]
-            if chunk.get("filename"):
-                header_parts.append(f"File: {chunk['filename']}")
-            if chunk.get("page_number"):
-                header_parts.append(f"Page: {chunk['page_number']}")
-            if chunk.get("section_header"):
-                header_parts.append(f"Section: {chunk['section_header']}")
-
-            header = " | ".join(header_parts)
-            context_parts.append(f"{header}\n{content}")
+            # Each passage is wrapped in <document> tags: untrusted data, never instructions.
+            block, suspicious = wrap_passage(
+                source_ref, content, filename=chunk.get("filename"),
+                page=chunk.get("page_number"), section=chunk.get("section_header"))
+            if suspicious:
+                flagged.append(source_ref)
+            context_parts.append(block)
             total_tokens += est_tokens
 
-        context = "\n\n---\n\n".join(context_parts)
+        context = "\n\n".join(context_parts)
 
         return {
             "context": context,
             "sources": sources,
             "chunk_count": len(sources),
             "total_tokens": total_tokens,
+            "flagged": flagged,
         }

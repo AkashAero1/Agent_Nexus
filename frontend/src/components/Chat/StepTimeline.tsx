@@ -9,16 +9,18 @@ const NODE_META: Record<string, { label: string; icon: typeof Brain; color: stri
   agent: { label: "Agent (LLM)", icon: Sparkles, color: "text-blue-400" },
   guard: { label: "Policy guard", icon: Shield, color: "text-amber-400" },
   tools: { label: "MCP tools", icon: Wrench, color: "text-emerald-400" },
-  finalize: { label: "Citations check", icon: Flag, color: "text-gray-400" },
+  finalize: { label: "Citations & grounding check", icon: Flag, color: "text-gray-400" },
 };
 
 function describe(step: AgentStep): string {
   const s = step.summary || {};
   switch (step.node) {
     case "supervisor":
+      if (s.intent === "blocked") return "guardrail: request blocked";
       return `intent: ${s.intent}${s.plan?.length ? ` · plan: ${s.plan.join(" → ")}` : ""}`;
     case "retrieval":
-      return s.passages ? `${s.passages} passages from ${(s.files || []).join(", ")}` : "no matching passages";
+      if (!s.passages) return "no matching passages";
+      return `${s.passages} passages from ${(s.files || []).join(", ")}${s.guardrail ? ` · guardrail: ${s.guardrail}` : ""}`;
     case "agent":
       return s.action === "call_tools"
         ? `wants to call ${s.tools.map((t: any) => t.name).join(", ")}`
@@ -28,7 +30,8 @@ function describe(step: AgentStep): string {
     case "tools":
       return (s.results || []).map((r: any) => `${r.tool} ${r.status} (${Math.round(r.duration_ms ?? 0)} ms)`).join(", ");
     case "finalize":
-      return `${s.citations} verified citation${s.citations === 1 ? "" : "s"}`;
+      return `${s.citations} verified citation${s.citations === 1 ? "" : "s"}${
+        s.unsupported_claims ? ` · ${s.unsupported_claims} unsupported claim${s.unsupported_claims === 1 ? "" : "s"}` : ""}`;
     default:
       return "";
   }

@@ -7,15 +7,16 @@ import logging
 import re
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from backend.app.agents.llm import get_llm, load_prompt, message_text, with_fallback
 from backend.app.agents.state import AgentState
 from backend.app.config import get_settings
+from backend.app.security.guardrails import REFUSAL_TEXT, looks_like_injection
 
 logger = logging.getLogger(__name__)
 
-INTENTS = {"direct_answer", "knowledge", "tools", "mixed"}
+INTENTS = {"direct_answer", "knowledge", "tools", "mixed", "blocked"}
 
 
 def parse_decision(raw: str) -> dict[str, Any]:
@@ -31,8 +32,18 @@ def parse_decision(raw: str) -> dict[str, Any]:
     return {"intent": intent, "reasoning": str(data.get("reasoning", "")), "plan": plan}
 
 
+def _refuse(reason: str, source: str) -> dict[str, Any]:
+    """End the turn with a polite refusal; the graph goes straight to finalize."""
+    logger.warning("Request blocked (%s): %s", source, reason)
+    return {"intent": "blocked", "plan": [], "messages": [AIMessage(content=REFUSAL_TEXT)],
+            "guardrail_flags": [{"type": "blocked_request", "by": source, "reason": reason}]}
+
+
 async def supervisor_node(state: AgentState) -> dict[str, Any]:
     query = state["user_query"]
+    # Guardrail: obvious jailbreak / prompt-extraction phrases are refused without a model call.
+    if looks_like_injection(query):
+        return _refuse("matched a known jailbreak pattern", "pattern")
     # Give the classifier the previous turn so follow-ups ("and for 2024?") make sense.
     recent = [m for m in state.get("messages", [])[:-1] if m.type in ("human", "ai")][-2:]
     history = "\n".join(f"{m.type}: {message_text(m.content)[:400]}" for m in recent)
@@ -55,5 +66,7 @@ async def supervisor_node(state: AgentState) -> dict[str, Any]:
         decision = {"intent": "mixed", "reasoning": f"fallback ({exc.__class__.__name__})",
                     "plan": ["Search documents", "Use tools if needed", "Answer"]}
 
+    if decision["intent"] == "blocked":
+        return _refuse(decision["reasoning"] or "classified as blocked", "classifier")
     logger.info("Intent=%s plan=%s", decision["intent"], decision["plan"])
     return {"intent": decision["intent"], "plan": decision["plan"]}

@@ -15,7 +15,7 @@ class AgentState(TypedDict, total=False):
     user_query: str
 
     # Supervisor
-    intent: str  # direct_answer | knowledge | tools | mixed
+    intent: str  # direct_answer | knowledge | tools | mixed | blocked
     plan: list[str]
 
     # Retrieval
@@ -30,6 +30,10 @@ class AgentState(TypedDict, total=False):
     # Output
     final_response: str
     citations: list[dict[str, Any]]
+
+    # Content guardrails that fired this turn (suspicious documents, blocked request,
+    # unsupported claims), kept for the trace and the saved message
+    guardrail_flags: Annotated[list[dict[str, Any]], operator.add]
 
 
 def run_context(config: dict[str, Any]) -> dict[str, Any]:
