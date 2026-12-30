@@ -2,6 +2,11 @@
 
 Only predefined, parameterised queries can run (no raw SQL from the model),
 over a read-only SQLite connection, with a row limit on every query.
+
+Every tool takes a ``role`` argument that the platform injects from the signed-in
+session (hidden from the model). Finance data (sales, revenue, expenses, profit) is
+only returned to roles with the ``finance`` permission. The agent's guard checks the
+same rules first; checking again here means a bug in one place cannot leak data.
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from fastmcp import FastMCP
 
 from backend.app.config import get_settings
 from backend.app.mcp.servers.demo_data import build_demo_database
+from backend.app.security.policies import QUERY_PERMISSIONS, queries_for, role_can
 
 mcp = FastMCP(
     "data-server",
@@ -77,16 +83,26 @@ def _run(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _denied(role: str, permission: str, what: str) -> dict[str, Any]:
+    return {"error": f"Access denied: role '{role}' lacks '{permission}' permission for {what}",
+            "allowed_queries": queries_for(role)}
+
+
 @mcp.tool()
-def list_queries() -> dict[str, Any]:
-    """List the predefined queries that query_database can run, with their parameters."""
+def list_queries(role: str) -> dict[str, Any]:
+    """List the predefined queries you are allowed to run with query_database.
+
+    Args:
+        role: Caller's role (injected by the platform).
+    """
+    allowed = set(queries_for(role))
     return {
         "queries": {
             qid: {
                 "description": q["description"],
                 "parameters": {name: t.__name__ for name, t in q["parameters"].items()},
             }
-            for qid, q in QUERY_TEMPLATES.items()
+            for qid, q in QUERY_TEMPLATES.items() if qid in allowed
         },
         "available_years": [2024, 2025],
     }
@@ -94,20 +110,25 @@ def list_queries() -> dict[str, Any]:
 
 @mcp.tool()
 def query_database(
-    query_id: str, year: int | None = None, limit: int | None = None
+    query_id: str, role: str, year: int | None = None, limit: int | None = None
 ) -> dict[str, Any]:
     """Run a predefined read-only query against the company database.
 
     Args:
         query_id: One of: monthly_sales (needs year), sales_by_region (needs year),
             top_products (needs limit), quarterly_performance (needs year),
-            department_headcount, leave_balances.
+            department_headcount, leave_balances. Sales and finance queries need
+            finance access; list_queries shows the ones you may run.
+        role: Caller's role (injected by the platform).
         year: Year for year-based queries (2024 or 2025).
         limit: Number of rows for top_products (max 50).
     """
     template = QUERY_TEMPLATES.get(query_id)
-    if template is None:
-        return {"error": f"Unknown query_id '{query_id}'", "available": list(QUERY_TEMPLATES)}
+    needed = QUERY_PERMISSIONS.get(query_id)
+    if template is None or needed is None:  # unclassified queries are never served
+        return {"error": f"Unknown query_id '{query_id}'", "available": queries_for(role)}
+    if not role_can(role, needed):
+        return _denied(role, needed, f"query '{query_id}'")
 
     supplied = {"year": year, "limit": limit}
     params: dict[str, Any] = {}
@@ -133,8 +154,15 @@ def query_database(
 
 
 @mcp.tool()
-def get_analytics(year: int = 2025) -> dict[str, Any]:
-    """Headline business metrics for a year: revenue, profit, margin, growth and headcount."""
+def get_analytics(role: str, year: int = 2025) -> dict[str, Any]:
+    """Headline business metrics for a year: revenue, profit, margin, growth and headcount.
+
+    Args:
+        role: Caller's role (injected by the platform).
+        year: Year (2024 or 2025).
+    """
+    if not role_can(role, "finance"):
+        return _denied(role, "finance", "company analytics")
     totals = _run(
         "SELECT ROUND(SUM(revenue), 2) AS revenue, ROUND(SUM(expenses), 2) AS expenses, "
         "ROUND(SUM(profit), 2) AS profit FROM quarterly_performance WHERE year = :year",

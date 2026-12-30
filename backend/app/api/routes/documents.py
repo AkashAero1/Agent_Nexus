@@ -115,7 +115,7 @@ async def search_documents(
     top_k: int = 5,
 ) -> dict[str, Any]:
     """Run the same hybrid search the agent uses (handy for checking retrieval quality)."""
-    hits = await rag.search(db, q, user.id, top_k=max(1, min(top_k, 20)))
+    hits = await rag.search(db, q, user.id, top_k=max(1, min(top_k, 20)), role=user.role)
     return {"query": q, "results": hits}
 
 

@@ -38,7 +38,7 @@ async def test_calculator_refuses_code(platform):
 
 async def test_query_database_returns_real_rows(platform):
     result = await platform.call_tool("query_database",
-                                      {"query_id": "department_headcount"})
+                                      {"query_id": "department_headcount", "role": "user"})
     assert result.success
     rows = result.result["rows"]
     assert sum(r["headcount"] for r in rows) == 45
@@ -46,13 +46,14 @@ async def test_query_database_returns_real_rows(platform):
 
 
 async def test_query_database_rejects_unknown_query(platform):
-    result = await platform.call_tool("query_database", {"query_id": "DROP TABLE employees"})
+    result = await platform.call_tool("query_database", {"query_id": "DROP TABLE employees",
+                                                         "role": "admin"})
     assert not result.success
     assert "Unknown query_id" in result.error
 
 
 async def test_analytics_growth(platform):
-    result = await platform.call_tool("get_analytics", {"year": 2025})
+    result = await platform.call_tool("get_analytics", {"year": 2025, "role": "admin"})
     assert result.success
     assert result.result["revenue_growth_pct"] > 0
     assert result.result["employee_count"] == 45

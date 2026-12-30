@@ -27,7 +27,7 @@ from backend.app.mcp.schemas import ToolDefinition, ToolResult
 logger = logging.getLogger(__name__)
 
 # Parameters filled in by the platform, never by the model.
-INJECTED_PARAMS = ("user_id",)
+INJECTED_PARAMS = ("user_id", "role")
 
 
 @dataclass

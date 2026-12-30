@@ -15,11 +15,11 @@ from functools import lru_cache
 from typing import Any
 
 import numpy as np
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.config import get_settings
-from backend.app.database.models import Document, DocumentChunk
+from backend.app.database.models import Document, DocumentAccess, DocumentChunk
 from backend.app.rag.bm25 import BM25Index
 from backend.app.rag.embeddings import EmbeddingService, create_embedder
 from backend.app.rag.fusion import RankFusion
@@ -137,20 +137,34 @@ def _chunk_row_to_dict(chunk: DocumentChunk, filename: str) -> dict[str, Any]:
     }
 
 
+def visible_to(user_id: uuid.UUID, role: str | None):
+    """SQL condition: documents this user may read (own uploads + shared with their role).
+
+    With no role, only the user's own uploads are visible (fail closed).
+    """
+    own = Document.uploaded_by == user_id
+    if not role:
+        return own
+    shared = Document.id.in_(
+        select(DocumentAccess.document_id).where(DocumentAccess.role == role))
+    return or_(own, shared)
+
+
 async def _load_user_chunks(
-    session: AsyncSession, user_id: uuid.UUID
+    session: AsyncSession, user_id: uuid.UUID, role: str | None = None
 ) -> list[tuple[DocumentChunk, str]]:
     result = await session.execute(
         select(DocumentChunk, Document.filename)
         .join(Document, DocumentChunk.document_id == Document.id)
-        .where(Document.uploaded_by == user_id, Document.status == "ready")
+        .where(visible_to(user_id, role), Document.status == "ready")
         .limit(MAX_SCAN_CHUNKS)
     )
     return [(row[0], row[1]) for row in result.all()]
 
 
 async def _vector_search_pg(
-    session: AsyncSession, user_id: uuid.UUID, query_embedding: list[float], top_k: int
+    session: AsyncSession, user_id: uuid.UUID, query_embedding: list[float], top_k: int,
+    role: str | None = None,
 ) -> list[dict[str, Any]]:
     """Cosine-distance search in PostgreSQL using pgvector's ``<=>`` operator."""
     embedding_literal = "[" + ",".join(f"{x:.6f}" for x in query_embedding) + "]"
@@ -162,12 +176,16 @@ async def _vector_search_pg(
                    dc.embedding <=> CAST(:embedding AS vector) AS distance
             FROM document_chunks dc
             JOIN documents d ON d.id = dc.document_id
-            WHERE d.uploaded_by = :user_id AND d.status = 'ready'
+            WHERE d.status = 'ready'
+              AND (d.uploaded_by = :user_id
+                   OR d.id IN (SELECT da.document_id FROM document_access da
+                               WHERE da.role = :role))
             ORDER BY distance
             LIMIT :top_k
             """
         ),
-        {"embedding": embedding_literal, "user_id": user_id, "top_k": top_k},
+        # role None matches no access rows, so only the user's own documents remain
+        {"embedding": embedding_literal, "user_id": user_id, "role": role, "top_k": top_k},
     )
     return [
         {
@@ -212,12 +230,16 @@ async def search(
     user_id: uuid.UUID,
     top_k: int = 5,
     candidates: int = 20,
+    role: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Hybrid search over the given user's documents, best results first."""
+    """Hybrid search over the documents this user may read, best results first.
+
+    That is their own uploads plus shared documents whose access list includes ``role``.
+    """
     if not query.strip():
         return []
 
-    rows = await _load_user_chunks(session, user_id)
+    rows = await _load_user_chunks(session, user_id, role)
     if not rows:
         return []
 
@@ -225,7 +247,8 @@ async def search(
     if settings.is_sqlite:
         vector_hits = _vector_search_in_memory(rows, query_embedding, candidates)
     else:
-        vector_hits = await _vector_search_pg(session, user_id, query_embedding, candidates)
+        vector_hits = await _vector_search_pg(session, user_id, query_embedding, candidates,
+                                             role)
 
     bm25 = BM25Index()
     bm25.index_documents([_chunk_row_to_dict(chunk, name) for chunk, name in rows])

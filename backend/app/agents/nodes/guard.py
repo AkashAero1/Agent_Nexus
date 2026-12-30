@@ -1,7 +1,8 @@
 """Guard: enforce tool policies and pause for human approval.
 
 For every tool call the model asked for:
-- denied by role or unknown tool      → not run; the model is told why
+- denied by role, data sensitivity
+  (e.g. finance queries) or unknown    → not run; the model is told why
 - arguments don't match the schema    → not run; the model is told what is wrong
 - risky (MEDIUM+)                      → an ApprovalRequest is stored and the graph
                                          pauses with ``interrupt()`` until a human decides
@@ -69,10 +70,11 @@ async def guard_node(state: AgentState, config: RunnableConfig) -> dict[str, Any
     verdicts: list[dict[str, Any]] = []
     manager = get_mcp_manager()
     for raw_call in last.tool_calls:
-        decision = engine.evaluate(ctx.get("role", "viewer"), raw_call["name"])
         tool = manager.get_tool(raw_call["name"])
         checked = validate_arguments(raw_call["args"], model_facing_schema(tool)) if tool else None
         call = {**raw_call, "args": checked.arguments if checked else raw_call["args"]}
+        # Role comes from the signed-in session, never from the model.
+        decision = engine.evaluate_call(ctx.get("role", "viewer"), call["name"], call["args"])
         verdict = {"id": call["id"], "name": call["name"], "args": call["args"],
                    "risk": decision.risk.value}
 

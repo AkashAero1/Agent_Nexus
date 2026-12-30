@@ -1,15 +1,23 @@
 """Tool policy engine: who may run which tool, and what needs human approval.
 
 Roles (highest first): admin > operator > user > viewer.
-Each tool has a required permission (read / write / admin) and a risk tier.
+Each tool has a required permission (read / write / finance / admin) and a risk tier.
 Tools at MEDIUM risk or above pause the workflow for human approval.
 Unknown tools are denied by default.
+
+Access is checked at two levels:
+- tool level: may this role use this tool at all?
+- data level: for tools that serve several kinds of data (``query_database``), may
+  this role see the data this particular call asks for? Company finance (sales,
+  revenue, expenses, profit) needs the ``finance`` permission.
+The data server checks the same rules again, so a bug in one place does not leak data.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 
 class Risk(StrEnum):
@@ -20,8 +28,8 @@ class Risk(StrEnum):
 
 
 ROLE_PERMISSIONS: dict[str, set[str]] = {
-    "admin": {"read", "write", "admin"},
-    "operator": {"read", "write"},
+    "admin": {"read", "write", "finance", "admin"},
+    "operator": {"read", "write", "finance"},
     "user": {"read", "write"},
     "viewer": {"read"},
 }
@@ -48,14 +56,40 @@ TOOL_POLICIES: dict[str, ToolPolicy] = {
     "calculate_statistics": ToolPolicy("read", Risk.LOW),
     # Data (read-only, predefined queries)
     "list_queries": ToolPolicy("read", Risk.LOW),
-    "query_database": ToolPolicy("read", Risk.LOW),
-    "get_analytics": ToolPolicy("read", Risk.LOW),
+    "query_database": ToolPolicy("read", Risk.LOW),  # plus a per-query check below
+    "get_analytics": ToolPolicy("finance", Risk.LOW),  # revenue, expenses, profit
     # Documents (writes files → human approval)
     "list_generated_files": ToolPolicy("read", Risk.LOW),
     "get_generated_file": ToolPolicy("read", Risk.LOW),
     "create_report": ToolPolicy("write", Risk.MEDIUM),
     "export_markdown": ToolPolicy("write", Risk.MEDIUM),
 }
+
+
+# Data-level sensitivity: the permission each predefined query needs.
+# Any query that reveals sales, revenue, expenses or profit is company finance.
+QUERY_PERMISSIONS: dict[str, str] = {
+    "monthly_sales": "finance",
+    "sales_by_region": "finance",
+    "top_products": "finance",
+    "quarterly_performance": "finance",
+    "department_headcount": "read",
+    "leave_balances": "read",
+}
+
+# Tools whose required permission depends on an argument: tool -> (argument, rules).
+ARGUMENT_PERMISSIONS: dict[str, tuple[str, dict[str, str]]] = {
+    "query_database": ("query_id", QUERY_PERMISSIONS),
+}
+
+
+def role_can(role: str, permission: str) -> bool:
+    return permission in ROLE_PERMISSIONS.get(role, set())
+
+
+def queries_for(role: str) -> list[str]:
+    """The predefined queries this role may run."""
+    return [qid for qid, perm in QUERY_PERMISSIONS.items() if role_can(role, perm)]
 
 
 @dataclass(frozen=True)
@@ -87,6 +121,26 @@ class PolicyEngine:
                 f"Role '{role}' lacks '{policy.permission}' permission for '{tool_name}'",
             )
         return PolicyDecision(tool_name, True, policy.approval_required, policy.risk)
+
+    def evaluate_call(self, role: str, tool_name: str,
+                      arguments: dict[str, Any] | None) -> PolicyDecision:
+        """Tool-level check, then the data-level check for this call's arguments."""
+        decision = self.evaluate(role, tool_name)
+        if not decision.allowed or tool_name not in ARGUMENT_PERMISSIONS:
+            return decision
+        arg_name, rules = ARGUMENT_PERMISSIONS[tool_name]
+        value = (arguments or {}).get(arg_name)
+        needed = rules.get(value) if isinstance(value, str) else None
+        if needed is None:  # unknown value: deny by default
+            allowed = sorted(v for v, p in rules.items() if role_can(role, p))
+            return PolicyDecision(tool_name, False, False, decision.risk,
+                                  f"Unknown {arg_name} '{value}'. Allowed for role '{role}': "
+                                  f"{', '.join(allowed)}")
+        if not role_can(role, needed):
+            return PolicyDecision(tool_name, False, False, decision.risk,
+                                  f"Access denied: role '{role}' lacks '{needed}' permission "
+                                  f"for {arg_name} '{value}'")
+        return decision
 
     def allowed_tools(self, role: str) -> set[str]:
         return {name for name in self._policies if self.evaluate(role, name).allowed}

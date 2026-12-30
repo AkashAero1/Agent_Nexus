@@ -1,8 +1,9 @@
 """Knowledge MCP server — hybrid search over the user's uploaded documents.
 
-Every tool takes a ``user_id`` argument.  The agent never lets the model fill
-it in: the tool runner injects the signed-in user's id server-side and hides
-the parameter from the model, so one user can never search another's files.
+Every tool takes ``user_id`` and ``role`` arguments.  The agent never lets the
+model fill them in: the tool runner injects the signed-in user's id and role
+server-side and hides them from the model, so a user only ever searches their
+own files plus shared company documents whose access list includes their role.
 """
 
 from __future__ import annotations
@@ -21,17 +22,19 @@ mcp = FastMCP("knowledge-server", instructions="Search the user's private docume
 
 
 @mcp.tool()
-async def search_knowledge(query: str, user_id: str, top_k: int = 5) -> dict[str, Any]:
-    """Search uploaded documents (hybrid vector + keyword search with re-ranking).
+async def search_knowledge(query: str, user_id: str, role: str,
+                           top_k: int = 5) -> dict[str, Any]:
+    """Search the documents you may read (hybrid vector + keyword search with re-ranking).
 
     Args:
         query: What to look for, phrased as a search query.
-        user_id: Owner of the documents (injected by the platform).
+        user_id: The signed-in user (injected by the platform).
+        role: The user's role (injected by the platform).
         top_k: Number of passages to return (1-10).
     """
     top_k = max(1, min(int(top_k), 10))
     async with async_session_factory() as session:
-        hits = await rag.search(session, query, uuid.UUID(user_id), top_k=top_k)
+        hits = await rag.search(session, query, uuid.UUID(user_id), top_k=top_k, role=role)
     return {
         "query": query,
         "results": [
@@ -48,16 +51,17 @@ async def search_knowledge(query: str, user_id: str, top_k: int = 5) -> dict[str
 
 
 @mcp.tool()
-async def list_documents(user_id: str) -> dict[str, Any]:
-    """List the documents in the user's knowledge base.
+async def list_documents(user_id: str, role: str) -> dict[str, Any]:
+    """List the documents you may read: your uploads and shared company documents.
 
     Args:
-        user_id: Owner of the documents (injected by the platform).
+        user_id: The signed-in user (injected by the platform).
+        role: The user's role (injected by the platform).
     """
     async with async_session_factory() as session:
         result = await session.execute(
             select(Document)
-            .where(Document.uploaded_by == uuid.UUID(user_id))
+            .where(rag.visible_to(uuid.UUID(user_id), role))
             .order_by(Document.created_at.desc())
         )
         docs = result.scalars().all()

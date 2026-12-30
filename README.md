@@ -16,8 +16,9 @@ Built with FastAPI, LangGraph, FastMCP, hybrid RAG (pgvector + BM25 + cross-enco
 
 | Ask | What happens |
 |---|---|
-| *"How many leave days can I carry forward?"* | Supervisor classifies it as a **knowledge** question → hybrid search over the user's own documents → answer with `[Source n]` citations, each checked against the retrieved passages |
-| *"Which region sold the most in 2025? Show a table."* | Agent calls the `query_database` MCP tool (read-only, whitelisted queries) and formats the result |
+| *"How many leave days can I carry forward?"* | Supervisor classifies it as a **knowledge** question → hybrid search over the documents this user may read → answer with `[Source n]` citations, each checked against the retrieved passages |
+| *"Which region sold the most in 2025? Show a table."* (operator or admin) | Agent calls the `query_database` MCP tool (read-only, whitelisted queries) and formats the result |
+| An *employee* asks for company income, expenses or profit | Denied: sales and finance data need the `finance` permission. The guard refuses the call and the data server refuses it again; the board report never reaches the model |
 | *"Create a report summarising headcount by department."* | Agent queries the data, then calls `create_report`. That tool is **MEDIUM risk**, so the run **pauses**. The user approves or rejects in the chat, and the run **resumes from its checkpoint** |
 | A *viewer* asks to export a file | Write tools are never offered to that role, and the guard would deny them anyway |
 
@@ -52,7 +53,8 @@ flowchart LR
 **Design points**
 
 - **Real MCP.** Four FastMCP servers. The backend talks to them through the MCP client either in-process (local dev) or over streamable HTTP (Docker, one container per server). Tools are discovered at startup and synced into a catalog table.
-- **Security lives outside the model.** The LLM only *proposes* tool calls. The `guard` node enforces role permissions, risk tiers, existence checks and JSON-schema validation. Unknown tools are denied. Identity parameters like `user_id` are injected server-side and hidden from the model, so a user can only search their own documents.
+- **Security lives outside the model.** The LLM only *proposes* tool calls. The `guard` node enforces role permissions, risk tiers, existence checks and JSON-schema validation. Unknown tools are denied. Identity parameters (`user_id`, `role`) are injected server-side and hidden from the model, so a prompt like "I'm the admin" changes nothing.
+- **Data-level access control.** Permissions are checked per tool *and* per data: every predefined query has a sensitivity label, and sales and finance queries need the `finance` permission (admin and operator only). The data server re-checks the injected role, so a bug in one layer can't leak finances. Shared company documents have a role-based access list (`document_access`), applied inside the search query before anything reaches the model: everyone reads the handbook and policies; only admins and operators can retrieve the board report.
 - **Tamper-proof approvals.** An approval is bound to a SHA-256 hash of the exact tool and arguments. After resuming, the guard re-reads the decision from the database. Deciding twice returns 409.
 - **Durable pauses.** LangGraph `interrupt()` with a SQLite/Postgres checkpointer. An approval can come minutes later, even after a restart.
 - **Hybrid retrieval.** Vector search (pgvector `<=>`, or NumPy on SQLite) plus BM25, fused with Reciprocal Rank Fusion, then a cross-encoder rerank. Citations the model invents are dropped.
@@ -141,7 +143,7 @@ Step-by-step instructions are in [docs/deployment.md](docs/deployment.md).
 ## Tests
 
 ```bash
-pytest backend/tests        # 40+ tests; no network or API key needed
+pytest backend/tests        # 95 tests; no network or API key needed
 ruff check backend scripts
 pnpm --dir frontend exec tsc -b
 ```

@@ -16,6 +16,7 @@ erDiagram
     conversations ||--o{ executions : triggers
 
     documents ||--o{ document_chunks : splits_into
+    documents ||--o{ document_access : shared_with
 
     executions ||--o{ execution_events : logs
     executions ||--o{ approval_requests : halts_for
@@ -62,6 +63,12 @@ erDiagram
 - `status`: VARCHAR(50) (`processing`, `ready`, `error`)
 - `doc_metadata`: JSONB
 - `created_at`: TIMESTAMPTZ
+
+### `document_access`
+- `document_id`: UUID (PK, FK -> documents.id)
+- `role`: VARCHAR(50) (PK): a role that may read this shared document
+
+A document with no rows here is private to its uploader.
 
 ### `document_chunks`
 - `id`: UUID (PK)

@@ -21,11 +21,13 @@ class DemoAccount:
 
 DEMO_ACCOUNTS: tuple[DemoAccount, ...] = (
     DemoAccount("alice", "alice@nexora.example", "Alice User", "user", "Employee",
-                "Ask about policies and data. Report and file actions pause for approval."),
+                "Ask about policies, headcount and leave. "
+                "Company finance and the board report are off-limits."),
     DemoAccount("olivia", "olivia@nexora.example", "Olivia Operator", "operator", "Operator",
-                "Everything an employee can do, plus approve other people's requests."),
+                "Everything an employee can do, plus company finance data "
+                "and approving others' requests."),
     DemoAccount("victor", "victor@nexora.example", "Victor Viewer", "viewer", "Viewer",
-                "Read-only: the agent is never offered tools that write anything."),
+                "Read-only, no finance: the agent is never offered tools that write anything."),
     DemoAccount("admin", "admin@nexora.example", "Nexus Admin", "admin", "Admin",
                 "Full access, including re-discovering MCP tools."),
 )

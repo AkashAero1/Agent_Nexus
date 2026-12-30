@@ -9,7 +9,7 @@ import ChatInput from "./ChatInput";
 const SUGGESTIONS = [
   "How many leave days can I carry forward, and until when?",
   "What was our 2025 profit margin and revenue growth vs 2024?",
-  "Which region sold the most in 2025? Show a table.",
+  "What is the average leave balance in each department? Show a table.",
   "Create a report summarising headcount by department.",
 ];
 

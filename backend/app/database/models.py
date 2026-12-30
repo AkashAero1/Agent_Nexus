@@ -177,6 +177,26 @@ class Document(Base):
     chunks: Mapped[list[DocumentChunk]] = relationship(
         back_populates="document", cascade="all, delete-orphan"
     )
+    access: Mapped[list[DocumentAccess]] = relationship(
+        back_populates="document", cascade="all, delete-orphan"
+    )
+
+
+class DocumentAccess(Base):
+    """Access list: a role that may read a shared document (besides its uploader).
+
+    A document with no rows here is private to the person who uploaded it.
+    Retrieval filters on this table *before* anything reaches the model.
+    """
+
+    __tablename__ = "document_access"
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    role: Mapped[str] = mapped_column(String(50), primary_key=True, index=True)
+
+    document: Mapped[Document] = relationship(back_populates="access")
 
 
 class DocumentChunk(Base):
