@@ -59,7 +59,12 @@ class Settings(BaseSettings):
     GOOGLE_API_KEY: str = ""
     LLM_MODEL: str = "gemini-3.5-flash"
     LLM_FALLBACK_MODEL: str = "gemini-3.5-flash-lite"  # tried when the primary fails; "" = off
-    LLM_TIMEOUT_SECONDS: int = 60
+    # Seconds to wait for one model call before switching to LLM_FALLBACK_MODEL. Answers here
+    # are short, so a call that takes longer is usually a busy model, not a long answer.
+    LLM_TIMEOUT_SECONDS: int = 20
+    # The supervisor only classifies the request, so a lighter, faster model is enough.
+    # "" = use LLM_MODEL. If this model fails, the supervisor falls back to LLM_MODEL.
+    SUPERVISOR_MODEL: str = "gemini-3.5-flash-lite"
     # Gemini 3 thinking level: minimal | low | medium | high, or "" for the model default.
     LLM_THINKING_LEVEL: str = "minimal"
 

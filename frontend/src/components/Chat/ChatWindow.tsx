@@ -21,9 +21,12 @@ function fromStored(m: Message): UIMessage {
     content: m.content,
     citations: meta.citations,
     toolsUsed: meta.tools_used,
+    error: meta.status === "failed",
     approval: meta.approval ? { ...meta.approval, state: "pending" } : undefined,
   };
 }
+
+const POLL_MS = 3000;
 
 interface Props {
   conversationId?: string;
@@ -39,12 +42,37 @@ export default function ChatWindow({ conversationId, onConversationCreated }: Pr
 
   // Load history once, for the conversation this window was mounted with. A chat that
   // gets its id mid-stream must not reload, or the in-flight reply would be replaced.
+  // If the agent is still answering (the user left and came back), show it working and
+  // poll until the answer is saved.
   useEffect(() => {
     const initialId = convId.current;
     if (!initialId) return;
-    getConversation(initialId)
-      .then((c) => setMessages((c.messages ?? []).map(fromStored)))
-      .finally(() => setLoadingHistory(false));
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const show = (c: { messages?: Message[]; running?: boolean }) => {
+      const stored = (c.messages ?? []).map(fromStored);
+      setMessages(c.running
+        ? [...stored, { id: "pending-answer", role: "assistant", content: "", steps: [], running: true }]
+        : stored);
+      setBusy(!!c.running);
+    };
+    const load = () =>
+      getConversation(initialId)
+        .then((c) => {
+          if (cancelled) return;
+          show(c);
+          if (c.running) timer = setTimeout(load, POLL_MS);
+        })
+        .catch(() => {
+          if (!cancelled) setBusy(false);
+        });
+
+    load().finally(() => !cancelled && setLoadingHistory(false));
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {

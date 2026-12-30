@@ -34,7 +34,7 @@ def _gemini(temperature: float, model: str | None = None) -> BaseChatModel:
         google_api_key=settings.GOOGLE_API_KEY,
         temperature=temperature,
         timeout=settings.LLM_TIMEOUT_SECONDS,
-        max_retries=1,  # a busy model fails over to LLM_FALLBACK_MODEL rather than waiting
+        max_retries=0,  # no same-model retry: a slow or busy model fails over to the fallback
         # Thinking models reason before answering; for short RAG/tool answers that mostly
         # adds latency (a 1-line classification took 94 s on the free tier vs 15 s minimal).
         thinking_config=(
@@ -43,8 +43,8 @@ def _gemini(temperature: float, model: str | None = None) -> BaseChatModel:
     )
 
 
-def get_llm(temperature: float = 0.2) -> BaseChatModel:
-    return _gemini(temperature)
+def get_llm(temperature: float = 0.2, model: str | None = None) -> BaseChatModel:
+    return _gemini(temperature, model or None)
 
 
 def get_fallback_llm(temperature: float = 0.2) -> BaseChatModel | None:
@@ -54,9 +54,11 @@ def get_fallback_llm(temperature: float = 0.2) -> BaseChatModel | None:
 
 
 def with_fallback(primary: BaseChatModel, build: Callable[[BaseChatModel], Runnable],
-                  temperature: float) -> Runnable:
-    """``build(primary)``, retried as ``build(fallback model)`` if the primary errors."""
-    fallback = get_fallback_llm(temperature)
+                  temperature: float, fallback_model: str | None = None) -> Runnable:
+    """``build(primary)``, retried as ``build(fallback model)`` if the primary errors
+    or times out. ``fallback_model`` overrides LLM_FALLBACK_MODEL."""
+    fallback = (_gemini(temperature, fallback_model) if fallback_model
+                else get_fallback_llm(temperature))
     runnable = build(primary)
     return runnable.with_fallbacks([build(fallback)]) if fallback else runnable
 

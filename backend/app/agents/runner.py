@@ -150,17 +150,35 @@ async def wait_for_background_runs() -> None:
         await asyncio.gather(*list(_background), return_exceptions=True)
 
 
+RUNNING_STATUSES = ("started", "executing")
+INTERRUPTED_TEXT = ("This answer was interrupted because the server restarted. "
+                    "Please ask again.")
+FAILED_TEXT = "Sorry, something went wrong while answering. Please try again."
+
+
+def _failure_message(execution: Execution, text: str, error: str) -> Message | None:
+    """An assistant message recording a failed run, so a reopened chat shows what happened
+    instead of a question with no answer. The raw error stays in the execution and logs."""
+    if execution.conversation_id is None:
+        return None
+    return Message(conversation_id=execution.conversation_id, role="assistant", content=text,
+                   metadata_={"execution_id": str(execution.id), "status": "failed",
+                              "error": error[:300]})
+
+
 async def mark_interrupted_runs() -> int:
-    """Runs left mid-flight by a restart can never finish: record that. Runs paused
-    for approval are kept; they resume from their checkpoint."""
+    """Runs left mid-flight by a restart can never finish: record that, and tell the user
+    in the chat. Runs paused for approval are kept; they resume from their checkpoint."""
     async with async_session_factory() as session:
         stale = (await session.execute(
-            select(Execution).where(Execution.status.in_(("started", "executing")))
+            select(Execution).where(Execution.status.in_(RUNNING_STATUSES))
         )).scalars().all()
         for execution in stale:
             execution.status = "failed"
             execution.error_message = "Interrupted by a server restart"
             execution.completed_at = datetime.now(UTC)
+            if msg := _failure_message(execution, INTERRUPTED_TEXT, execution.error_message):
+                session.add(msg)
         await session.commit()
     return len(stale)
 
@@ -262,6 +280,8 @@ async def _finish(execution_id: uuid.UUID, status: str, error: str | None = None
         execution.status = status
         execution.error_message = error
         execution.completed_at = datetime.now(UTC)
+        if status == "failed" and (msg := _failure_message(execution, FAILED_TEXT, error or "")):
+            session.add(msg)
         await session.commit()
 
 

@@ -11,6 +11,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from backend.app.agents.llm import get_llm, load_prompt, message_text, with_fallback
 from backend.app.agents.state import AgentState
+from backend.app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,12 @@ async def supervisor_node(state: AgentState) -> dict[str, Any]:
     prompt = f"Recent conversation:\n{history}\n\nLatest request: {query}" if history else query
 
     try:
-        model = with_fallback(get_llm(temperature=0), lambda m: m, temperature=0)
+        # A light model classifies; if it fails, the main model takes over.
+        settings = get_settings()
+        light = settings.SUPERVISOR_MODEL
+        model = with_fallback(get_llm(temperature=0, model=light or None), lambda m: m,
+                              temperature=0,
+                              fallback_model=settings.LLM_MODEL if light else None)
         reply = await model.ainvoke(
             [SystemMessage(content=load_prompt("supervisor")), HumanMessage(content=prompt)]
         )

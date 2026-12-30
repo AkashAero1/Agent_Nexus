@@ -120,7 +120,7 @@ def llm(monkeypatch) -> ScriptedLLM:
     model = ScriptedLLM()
     for module in ("supervisor", "agent"):
         monkeypatch.setattr(f"backend.app.agents.nodes.{module}.get_llm",
-                            lambda temperature=0.2: model)
+                            lambda temperature=0.2, **kwargs: model)
     return model
 
 

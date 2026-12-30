@@ -43,6 +43,9 @@ class ConversationSummary(BaseModel):
 
 class ConversationResponse(ConversationSummary):
     messages: list[MessageResponse] | None = None
+    # True while an agent run in this conversation is still working on an answer
+    # (e.g. the user closed the chat and came back before it finished).
+    running: bool = False
 
 
 class ConversationListResponse(BaseModel):

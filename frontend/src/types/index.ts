@@ -16,6 +16,8 @@ export interface Conversation {
   created_at: string;
   updated_at: string;
   messages?: Message[];
+  /** True while the agent is still writing an answer in this conversation. */
+  running?: boolean;
 }
 
 export interface Message {
